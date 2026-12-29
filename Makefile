@@ -149,3 +149,7 @@ test-admin:
 .PHONY: test-java
 test-java:
 	sudo env PROTOBUF_JAR="$(PROTOBUF_JAR)" python3 tests/java_test.py
+
+.PHONY: test-research
+test-research:
+	O="$(abspath $(O))" python3 tests/research_test.py

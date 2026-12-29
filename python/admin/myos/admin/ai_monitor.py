@@ -14,6 +14,7 @@ import tomllib
 
 CONFIG = Path("/etc/myos/ai-monitor.toml")
 STATE = Path("/run/myos/ai-monitor")
+MODEL = Path("/var/lib/myos/research/dashboard-model.json")
 BASELINE_FEATURES = (
     "cpu_percent", "memory_percent", "swap_percent", "disk_read_bytes_per_second",
     "disk_write_bytes_per_second", "network_rx_bytes_per_second",
@@ -48,13 +49,13 @@ def baselines(samples):
     return result
 
 
-def publish(directory, samples):
+def publish(directory, samples, report=None):
     # Publish one complete snapshot so CLI and dashboard readers can race the writer.
     temporary = directory / "metrics.tmp"
     try:
         with temporary.open("w") as stream:
             json.dump({"schema_version": 1, "samples": list(samples),
-                       "baseline": baselines(samples)}, stream, allow_nan=False)
+                       "baseline": baselines(samples), "health": report}, stream, allow_nan=False)
         temporary.replace(directory / "metrics.json")
     finally:
         temporary.unlink(missing_ok=True)
@@ -90,6 +91,7 @@ def main():
 
 
 def collect(directory, interval, capacity, once):
+    from myos.admin import dataset, forecast, health
     from myos.admin.telemetry import Telemetry
 
     telemetry = Telemetry()
@@ -99,14 +101,38 @@ def collect(directory, interval, capacity, once):
         history = deque(maxlen=capacity)
     structured_log("monitor_started", interval_seconds=interval, history_samples=capacity)
     previous_errors = {}
+    previous_alerts = set()
+    previous_io = {}
+    previous_time = time.monotonic()
     while True:
+        now = time.monotonic()
         sample = telemetry.sample()
+        current_io = telemetry.read("process_io", telemetry.process_io, sample["errors"]) or {}
+        if current_io and previous_io and now > previous_time:
+            sample["top_io_processes"] = health.top_io(previous_io, current_io, now - previous_time)
+        previous_io, previous_time = current_io, now
         sample["timestamp"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         if sample["errors"] != previous_errors:
             structured_log("telemetry_sources_changed", errors=sample["errors"])
             previous_errors = sample["errors"]
+        if (sample.get("memory_percent") or 0) >= 90:
+            sample["top_memory_processes"] = telemetry.read(
+                "top_memory", telemetry.top_memory, sample["errors"])
         history.append(sample)
-        publish(directory, history)
+        failures, log_error = health.supervisor_failures()
+        report = health.assess(list(history), failures, log_error)
+        values = dataset.vector(sample)
+        report["forecast"] = (forecast.infer(MODEL, values, interval)
+                              if values is not None and MODEL.is_file() else None)
+        report["forecast_interval_seconds"] = interval
+        publish(directory, history, report)
+        current_alerts = {(alert["code"], alert["evidence"].get("service"))
+                          for alert in report["alerts"]}
+        for alert in report["alerts"]:
+            key = alert["code"], alert["evidence"].get("service")
+            if key not in previous_alerts:
+                structured_log("health_alert", **alert)
+        previous_alerts = current_alerts
         if once:
             return 0
         time.sleep(interval)

@@ -42,3 +42,7 @@ CONFIG_BLK_DEV_LOOP=y
 # NET_NS jrun refuses to start those apps rather than give them the network.
 CONFIG_NAMESPACES=y
 CONFIG_NET_NS=y
+
+# Phase 17: export stall time in /proc/pressure/io.
+CONFIG_PSI=y
+CONFIG_PSI_DEFAULT_DISABLED=n

@@ -41,6 +41,7 @@ BR2_PACKAGE_HOST_RUSTC=y
 
 # --- Language runtimes on target -----------------------------------------
 BR2_PACKAGE_PYTHON3=y
+BR2_PACKAGE_PYTHON3_SQLITE=y
 
 # --- myos packages (toolchain smoke tests) --------------------------------
 BR2_PACKAGE_MYOS_HELLO_RUST=y
