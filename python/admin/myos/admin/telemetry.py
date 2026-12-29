@@ -67,6 +67,49 @@ class Telemetry:
                 continue
         return sensors
 
+    @staticmethod
+    def process_memory(pid, proc=Path("/proc")):
+        # statm columns are total program size and resident memory in pages.
+        fields = (proc / str(pid) / "statm").read_text().split()
+        return int(fields[1]) * (os.sysconf("SC_PAGE_SIZE") // 1024)
+
+    def top_memory(self):
+        largest = []
+        for path in self.proc.iterdir():
+            if not path.name.isdecimal():
+                continue
+            try:
+                rss = self.process_memory(path.name, self.proc)
+                if rss:
+                    largest.append({"pid": int(path.name), "rss_kib": rss,
+                                    "name": (path / "comm").read_text().strip()})
+            except (OSError, ValueError, IndexError):
+                continue
+        return sorted(largest, key=lambda item: (-item["rss_kib"], item["pid"]))[:5]
+
+    def process_io(self):
+        processes = {}
+        for path in self.proc.iterdir():
+            if not path.name.isdecimal():
+                continue
+            try:
+                stat = (path / "stat").read_text()
+                name, _, fields = stat.rpartition(")")
+                start = int(fields.split()[19])
+                rows = dict(line.split(":", 1) for line in (path / "io").read_text().splitlines())
+                processes[int(path.name), start] = (
+                    name.partition("(")[2], int(rows["read_bytes"]), int(rows["write_bytes"]))
+            except (OSError, ValueError, IndexError, KeyError):
+                continue
+        return processes
+
+    def io_pressure(self):
+        path = self.proc / "pressure/io"
+        if not path.exists():
+            return None
+        line = path.read_text().splitlines()[0]
+        return float(line.split()[1].split("=", 1)[1])
+
     def sample(self):
         now = time.monotonic()
         previous_time, old_cpu, old_disk, old_net = self.previous or (now, None, None, None)
@@ -87,6 +130,7 @@ class Telemetry:
             if load else None,
             "root_filesystem": self.read("root_filesystem", self.usage, errors),
             "temperature_celsius": self.temperatures(),
+            "io_pressure_percent": self.read("io_pressure", self.io_pressure, errors),
             "errors": errors,
             "cpu_percent": None,
         }

@@ -820,3 +820,115 @@ In the guest, wait for two samples, then view Monitoring and run
 CPU workload and check that subsequent samples reflect the change. Enable
 or disable the service from `myctl` to check that collection resumes or
 pauses. On a serial image, use `myos-ai --report` and `myctl logs ai-monitor`.
+
+## Graduation project — Phases 12–15
+
+`myos-research` uses the same Linux telemetry code as the Phase 11 Monitoring
+tab. Run the following in the MyOS guest after rebuilding the image. The default
+database and versioned models are under `/var/lib/myos/research`.
+
+```sh
+myos-research collect --samples 16 --interval 1 --runs 3 --memory-mib 32
+myos-research export /tmp/myos-dataset.csv --format csv
+myos-research export /tmp/myos-dataset.json --format json
+myos-research train --select linear
+# Use the artifact path printed by train.
+myos-research predict /var/lib/myos/research/models/VERSION.json --interval 1
+myos-research cpu-benchmark /var/lib/myos/research/models/VERSION.json --interval 1
+```
+
+- **Phase 12.** Collection repeats idle, CPU, memory and disk workloads and a
+  controlled worker exit with code 42. The exit models a process failure under
+  controlled conditions. SQLite retains the raw readings and run metadata.
+  Export and training pair consecutive complete samples within each run.
+  Entire runs are assigned chronologically per scenario to training,
+  validation and test sets. Use a fresh `--database` path for a different
+  sampling interval. Collect on a block-backed filesystem for disk activity.
+- **Phases 13–14.** Guest training compares a one-step linear forecast with a
+  persistence baseline. To train through the supervisor, run
+  `initctl start ai-train` after collecting data. Automatic selection uses
+  validation RMSE normalized by each feature's range. Training reports
+  per-feature MAE and RMSE for validation and held-out test runs, plus CPU time
+  and peak RSS. Inference reports CPU and memory pressure flags and the 90th
+  percentile absolute validation errors in the original feature units.
+  A missing, incompatible or unreadable model falls back to the last observation.
+- **Phase 15.** The benchmark runs identical foreground and background workers
+  on one CPU, alternates trial order, and reports work per second, actual CPU
+  time and nice values. The assisted trial can lower only the priority of its
+  own CPU-intensive background worker when the learned model forecasts overload.
+  Both workers exit after each trial, so priority changes expire with them.
+  Compare foreground gains alongside background and total throughput. The
+  default threshold is 75% aggregate CPU usage. Boot with `SMP=1 make run` to
+  measure a saturated one-CPU guest, or use `--threshold 0` to exercise the
+  priority policy at any predicted load with a learned model.
+
+### Compare scikit-learn models on Fedora
+
+The Buildroot guest ships the dependency-free trainer and JSON inference
+engine. Copy the guest SQLite database to the host once collection has finished.
+From the MyOS checkout, run:
+
+```sh
+cd /data/myos
+python3 -m venv .venv-research
+.venv-research/bin/python -m pip install scikit-learn
+PYTHONPATH=python/admin .venv-research/bin/python python/admin/myos-research \
+  --database /data/myos/telemetry.sqlite3 train --engine sklearn \
+  --models /data/myos/research-models
+```
+
+This compares Linear Regression, Random Forest and Gradient Boosting against
+persistence with the same split. Copy the resulting JSON artifact back to the
+guest to run inference or the CPU benchmark there. Use `--select forest` or
+`--select boosting` to test a specific model and keep its comparison metrics.
+
+## Graduation project — Phases 15–20
+
+Run the commands in a rebuilt MyOS guest. Use the model path reported by
+`myos-research train --select linear`, and pass the same interval used for
+collection. Allow several samples to accumulate before opening **Monitoring**
+in Control Center or running `myos-research health`.
+
+```sh
+MODEL=/var/lib/myos/research/models/VERSION.json
+myos-research cpu-benchmark "$MODEL" --interval 1
+myos-research memory-benchmark "$MODEL" --interval 1
+myos-research evaluate-anomaly
+myos-research health
+```
+
+- **15 — CPU management.** Compare the percentage changes in foreground,
+  background and total throughput for each pair. A positive foreground change
+  can come at the expense of background work.
+- **16 — Memory management.** The paired experiment compares an owned worker's
+  baseline allocation with a smaller allocation when a learned forecast crosses
+  the memory threshold. Reports include actual worker RSS, requested and
+  deferred memory, system usage, and swap. With a learned model, pass
+  `--threshold 0` to exercise the cap on a quiet guest. The monitor also
+  reports memory pressure and the largest readable process RSS values.
+- **17 — Disk and I/O.** The monitor reports root filesystem capacity, device
+  throughput, and I/O stall time from Linux PSI. Stall alerts list the busiest
+  readable processes by disk bytes transferred between samples. Root capacity
+  refers to the mounted root, including a RAM-backed root when used.
+- **18 — Anomaly detection.** The guest reports robust deviations relative to
+  earlier samples. The evaluator fits on normal training runs and scores
+  held-out idle, CPU, memory and disk runs. Treat those workload labels as a
+  proxy for abnormal load. Use `--algorithm isolation-forest`,
+  `one-class-svm`, or `local-outlier-factor` on Fedora with scikit-learn
+  installed and the guest dataset copied over.
+- **19 — Fault diagnosis.** The monitor reports supervisor-confirmed nonzero
+  exits and signals from the recent init log. Reports include the exit status,
+  original log message, and resource pressure observed near the failure.
+  The exit status establishes how the process terminated. Resource pressure is
+  contextual evidence and needs corroboration before assigning a cause.
+- **20 — Predictive maintenance.** Sustained increases in memory use or root
+  filesystem utilization produce an estimated time to the 90% threshold.
+  Repeated failures for the same service within ten minutes produce a
+  maintenance alert. Projections use recent samples from the current boot.
+  Active diagnoses and recommendations appear in the monitor report and new
+  alerts are written to the system log.
+
+For a controlled fault demo, create an enabled one-shot service that executes
+`/bin/sh -c 'exit 42'` in the guest, run `initctl reload`, and run
+`initctl start SERVICE` twice. Check `myos-research health` after the next
+monitor sample. Use a disposable guest configuration for the demo.

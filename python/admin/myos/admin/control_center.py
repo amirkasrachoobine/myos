@@ -102,10 +102,29 @@ def monitoring():
     for label, key in (("Disk read", "disk_read"), ("Disk write", "disk_write"),
                        ("Network RX", "network_rx"), ("Network TX", "network_tx")):
         rows.append(f"{label:<16}{metric(sample[key + '_bytes_per_second'], ' KiB/s', 1024)}")
+    if "io_pressure_percent" in sample:
+        rows.append(f"I/O stalls      {metric(sample['io_pressure_percent'], '%')} (10 s average)")
     temperatures = sample["temperature_celsius"]
     rows.extend(["", "Temperatures"])
     rows.extend([f"{sensor}  {value:.1f} °C" for sensor, value in temperatures.items()]
                 or ["No readable thermal zones."])
+    health = state.get("health")
+    if health:
+        rows.extend(["", "Health alerts"])
+        for alert in health["alerts"]:
+            label = alert["code"].replace("_", " ").capitalize()
+            evidence = alert["evidence"]
+            detail = evidence.get("service") or (
+                f"{evidence['seconds_to_threshold']} s to threshold"
+                if "seconds_to_threshold" in evidence else
+                ", ".join(f"{key.replace('_', ' ')} {value:.1f}"
+                          for key, value in evidence.items() if type(value) in (int, float)))
+            rows.append(f"{label} — {detail}")
+            rows.append(alert["recommendation"])
+        if not health["alerts"]:
+            rows.append("No active health alerts.")
+        if health["log_error"]:
+            rows.append("Service fault history unavailable.")
     rows.extend(["", "Recent system errors"])
     try:
         rows.extend(logs("", limit=10, max_priority=3) or ["No recent error entries."])

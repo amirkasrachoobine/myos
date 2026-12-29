@@ -1,0 +1,5 @@
+description = "Train and evaluate MyOS resource forecasts on demand"
+type = "oneshot"
+exec = ["/usr/bin/myos-research", "train"]
+enabled = false
+after = ["ai-monitor"]
