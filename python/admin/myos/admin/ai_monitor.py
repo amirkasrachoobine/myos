@@ -14,6 +14,7 @@ import tomllib
 
 CONFIG = Path("/etc/myos/ai-monitor.toml")
 STATE = Path("/run/myos/ai-monitor")
+MODEL = Path("/var/lib/myos/research/dashboard-model.json")
 BASELINE_FEATURES = (
     "cpu_percent", "memory_percent", "swap_percent", "disk_read_bytes_per_second",
     "disk_write_bytes_per_second", "network_rx_bytes_per_second",
@@ -90,7 +91,7 @@ def main():
 
 
 def collect(directory, interval, capacity, once):
-    from myos.admin import health
+    from myos.admin import dataset, forecast, health
     from myos.admin.telemetry import Telemetry
 
     telemetry = Telemetry()
@@ -120,6 +121,10 @@ def collect(directory, interval, capacity, once):
         history.append(sample)
         failures, log_error = health.supervisor_failures()
         report = health.assess(list(history), failures, log_error)
+        values = dataset.vector(sample)
+        report["forecast"] = (forecast.infer(MODEL, values, interval)
+                              if values is not None and MODEL.is_file() else None)
+        report["forecast_interval_seconds"] = interval
         publish(directory, history, report)
         current_alerts = {(alert["code"], alert["evidence"].get("service"))
                           for alert in report["alerts"]}

@@ -1,13 +1,14 @@
 """MyOS dataset collection, forecast training and resource benchmarks and health diagnostics."""
 
 import argparse
+import base64
 import json
 from pathlib import Path
 import sqlite3
 import sys
 import time
 
-from myos.admin import ai_monitor, cpu_policy, dataset, forecast, health, memory_policy
+from myos.admin import ai_monitor, cpu_policy, dataset, forecast, health, live_cpu, memory_policy
 from myos.admin.telemetry import Telemetry
 
 STATE = Path("/var/lib/myos/research")
@@ -51,6 +52,16 @@ def main():
     detector = commands.add_parser("evaluate-anomaly", help="evaluate held-out workload detection")
     detector.add_argument("--algorithm", choices=("robust", "isolation-forest", "one-class-svm",
                                                   "local-outlier-factor"), default="robust")
+    live = commands.add_parser("live-cpu", help="opt in to priority control of an owned demo worker")
+    live.add_argument("model", type=Path)
+    live.add_argument("--interval", type=float, default=1)
+    live.add_argument("--threshold", type=float, default=75)
+    live.add_argument("--seconds", type=float, default=60)
+    live.add_argument("--nice", type=int, default=5)
+    commands.add_parser("live-cpu-override", help="restore priority and disable the current demo policy")
+    commands.add_parser("live-cpu-status", help="show the latest live CPU policy decision")
+    verify = commands.add_parser("verify", help="run CPU, memory and service-fault verification")
+    verify.add_argument("--serial", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     try:
@@ -79,6 +90,22 @@ def main():
             result = ai_monitor.read_state(args.state_dir).get("health")
             if result is None:
                 raise ValueError("waiting for a health snapshot from ai-monitor")
+        elif args.command == "verify":
+            from myos.admin.research_verify import verify
+
+            result = verify()
+            if args.serial:
+                encoded = base64.b64encode(json.dumps(result, allow_nan=False).encode()).decode()
+                print(f"MYOS_RESEARCH_REPORT_BEGIN{encoded}MYOS_RESEARCH_REPORT_END")
+            else:
+                print(json.dumps(result, indent=2, allow_nan=False))
+            return 0 if result["passed"] else 1
+        elif args.command == "live-cpu":
+            result = live_cpu.run(args.model, args.interval, args.threshold, args.seconds, args.nice)
+        elif args.command == "live-cpu-override":
+            result = live_cpu.override()
+        elif args.command == "live-cpu-status":
+            result = live_cpu.read_status() or {"active": False}
         elif args.command == "evaluate-anomaly":
             result = health.evaluate(args.database, args.algorithm)
         else:

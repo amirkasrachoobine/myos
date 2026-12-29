@@ -320,10 +320,10 @@ def power_off(con, proc, failures, label="poweroff"):
             failures.append(f"{label}: {what}")
 
 
-def boot(env, log_path, body):
+def boot(env, log_path, body, qemu_args=()):
     """Boots QEMU (scripts/run-qemu.sh with `env`) and runs body(con, proc, failures)."""
     proc = subprocess.Popen(
-        [str(ROOT / "scripts" / "run-qemu.sh")],
+        [str(ROOT / "scripts" / "run-qemu.sh"), *qemu_args],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         env=dict(os.environ, **env),
     )

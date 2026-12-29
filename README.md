@@ -932,3 +932,58 @@ For a controlled fault demo, create an enabled one-shot service that executes
 `/bin/sh -c 'exit 42'` in the guest, run `initctl reload`, and run
 `initctl start SERVICE` twice. Check `myos-research health` after the next
 monitor sample. Use a disposable guest configuration for the demo.
+
+## Graduation demo — Phases 21–23
+
+### Repeatable verification
+
+After rebuilding the MyOS image, run `make test-research` on Fedora. It boots
+a snapshot of the serial image, trains a model from a short telemetry run,
+verifies both CPU and memory policies in paired trials, and checks single and
+recurring service-failure alerts through the live supervisor. A failure exits
+nonzero. Results are written to `output/research-report.md`,
+`output/research-report.json` and `output/research-test-console.log` (or the
+directory selected by `O`). The benchmark threshold of 0% exercises policy
+activation. The throughput and RSS figures are measurements from that VM run.
+
+The runner uses a temporary guest service and removes it before shutdown.
+The earlier manual QEMU tests separately exercised disk PSI and the live
+memory-trend forecast. A log query timed out under intentionally throttled
+disk I/O and recovered after the throttle was removed.
+
+### Control Center monitoring
+
+The Monitoring tab shows the sample time, CPU, memory and disk activity, I/O
+pressure, active alert evidence, and recent service faults. It also displays
+the active CPU demo's forecast and latest priority decision. To show forecasts
+independently of the demo, copy a compatible model to
+`/var/lib/myos/research/dashboard-model.json`. Train that model using the
+monitor's configured `interval_seconds` (5 seconds by default). An interval
+mismatch displays the persistence fallback and its reason.
+
+### Opt-in live CPU policy
+
+In the guest, use the artifact path and interval printed by training:
+
+```sh
+myos-research live-cpu "$MODEL" --interval 1 --seconds 60
+```
+
+The foreground controller starts one CPU-bound demo worker and can lower
+only that worker's priority. It restores niceness when the forecast drops
+below the threshold or the forecast is unavailable. The guest needs
+permission to restore the worker's priority, normally via CAP_SYS_NICE for
+the root controller. If priority control fails, the controller stops its
+worker and reports the error. The demo expires automatically.
+
+From a second guest console, inspect the current decision or override it:
+
+```sh
+myos-research live-cpu-status
+myos-research live-cpu-override
+```
+
+The override restores the starting priority on the next sampling tick and
+stays latched for that session. Ctrl+C also ends the session. Use
+`--threshold 0` with a learned model to demonstrate activation at any
+predicted load. The normal demo threshold is 75%.

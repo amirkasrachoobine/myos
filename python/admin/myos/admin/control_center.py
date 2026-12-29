@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from concurrent.futures import ThreadPoolExecutor
 
-from myos.admin import ai_monitor, control_actions, initctl
+from myos.admin import ai_monitor, control_actions, initctl, live_cpu
 from myos.admin.myctl import format_entry
 from myos.bus import BusError, Client
 from myos.log.v1 import log_pb2
@@ -104,27 +104,57 @@ def monitoring():
         rows.append(f"{label:<16}{metric(sample[key + '_bytes_per_second'], ' KiB/s', 1024)}")
     if "io_pressure_percent" in sample:
         rows.append(f"I/O stalls      {metric(sample['io_pressure_percent'], '%')} (10 s average)")
-    temperatures = sample["temperature_celsius"]
-    rows.extend(["", "Temperatures"])
-    rows.extend([f"{sensor}  {value:.1f} °C" for sensor, value in temperatures.items()]
-                or ["No readable thermal zones."])
-    health = state.get("health")
-    if health:
-        rows.extend(["", "Health alerts"])
-        for alert in health["alerts"]:
-            label = alert["code"].replace("_", " ").capitalize()
-            evidence = alert["evidence"]
-            detail = evidence.get("service") or (
-                f"{evidence['seconds_to_threshold']} s to threshold"
-                if "seconds_to_threshold" in evidence else
-                ", ".join(f"{key.replace('_', ' ')} {value:.1f}"
-                          for key, value in evidence.items() if type(value) in (int, float)))
-            rows.append(f"{label} — {detail}")
-            rows.append(alert["recommendation"])
-        if not health["alerts"]:
-            rows.append("No active health alerts.")
-        if health["log_error"]:
-            rows.append("Service fault history unavailable.")
+    health = state.get("health") or {}
+    policy = live_cpu.read_status()
+    prediction = health.get("forecast")
+    interval = health.get("forecast_interval_seconds")
+    rows.extend(["", "Forecast"])
+    if policy:
+        age = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.datetime.fromisoformat(policy["timestamp"])).total_seconds()
+        active = policy["active"] and age <= 2 * policy["interval_seconds"] + 2
+        if active and policy["forecast"]:
+            prediction = policy["forecast"]
+            interval = policy["interval_seconds"]
+        status = "Active" if active else "Inactive"
+        rows.append(f"CPU policy      {status} · updated {policy['timestamp']}")
+        if active or not policy["active"]:
+            rows.append(f"  nice {policy['nice']} · {policy['reason']}")
+    if prediction:
+        values = prediction["prediction"]
+        rows.append(f"{prediction['model']} · {interval:g} s horizon · "
+                    f"CPU {metric(values['cpu_percent'], '%')} · "
+                    f"RAM {metric(values['memory_percent'], '%')}")
+        for label, key in (("Disk read", "disk_read"), ("Disk write", "disk_write")):
+            rows.append(f"  {label} {metric(values[key + '_bytes_per_second'], ' KiB/s', 1024)}")
+        if prediction.get("fallback_reason"):
+            rows.append(f"  Model fallback: {prediction['fallback_reason']}")
+    else:
+        rows.append("No forecast yet. Configure a monitor model or start the live CPU demo.")
+
+    rows.extend(["", "Health alerts"])
+    for alert in health.get("alerts", []):
+        label = alert["code"].replace("_", " ").capitalize()
+        evidence = alert["evidence"]
+        if "last_event" in evidence:
+            detail = evidence["last_event"]["message"]
+            detail += f" ({evidence['failures_in_10_minutes']} failures in 10 min)"
+        elif "seconds_to_threshold" in evidence:
+            detail = (f"estimated {evidence['seconds_to_threshold']} s to "
+                      f"{evidence['threshold_percent']:.0f}%")
+        else:
+            detail = ", ".join(f"{key.replace('_', ' ')} {value:.1f}"
+                               for key, value in evidence.items() if type(value) in (int, float))
+        rows.extend([f"{label} — {detail}", alert["recommendation"]])
+    if not health.get("alerts"):
+        rows.append("No active health alerts.")
+    rows.extend(["", "Recent service faults"])
+    if health.get("log_error"):
+        rows.append(f"Service fault history unavailable: {health['log_error']}")
+    else:
+        faults = health.get("fault_history", [])
+        rows.extend([fault["message"] for fault in reversed(faults[-8:])]
+                    or ["No recent service faults."])
     rows.extend(["", "Recent system errors"])
     try:
         rows.extend(logs("", limit=10, max_priority=3) or ["No recent error entries."])
